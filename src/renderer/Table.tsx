@@ -16,6 +16,8 @@ import type {
 import type { ColumnSchema, Filter, Sort } from '@shared/types'
 import { ColumnHeader } from './ColumnHeader.js'
 
+const SELECTED_ROW_CLASS = 'mz-row-has-selection'
+
 const PAGE_SIZE = 200
 const ROW_ID_COL = '__mz_row_id'
 
@@ -159,9 +161,26 @@ export function Table({
   useEffect(() => {
     const id = window.setTimeout(() => {
       gridApiRef.current?.refreshCells({ force: true })
+      syncSelectedRowClasses()
     }, 0)
     return () => window.clearTimeout(id)
   }, [selection])
+
+  // Rows containing a selected cell get a faint full-width tint so the row
+  // stays traceable while scrolling horizontally through wide tables.
+  // getRowClass tags rows as AG Grid renders them (e.g. scrolled into view);
+  // rows already on screen are toggled here, because refreshCells doesn't
+  // re-run row classes and redrawRows would rebuild rows on every drag step.
+  const gridWrapRef = useRef<HTMLDivElement>(null)
+  const syncSelectedRowClasses = () => {
+    const root = gridWrapRef.current
+    if (!root) return
+    const sel = selectionRef.current
+    for (const el of root.querySelectorAll<HTMLElement>('.ag-row[row-index]')) {
+      const idx = Number(el.getAttribute('row-index'))
+      el.classList.toggle(SELECTED_ROW_CLASS, sel.has(idx))
+    }
+  }
 
   useEffect(() => { filtersRef.current = filters }, [filters])
   useEffect(() => { sortsRef.current = sorts }, [sorts])
@@ -215,29 +234,39 @@ export function Table({
   // indices outside the infinite-row cache, so we drive the viewport directly).
   // Skip when the match is already fully on screen to avoid jumpy nav between
   // clustered matches and redundant block fetches.
+  //
+  // Big tables: browsers cap element height (~32M px in Chromium), so past
+  // ~760k rows AG Grid "stretches" — the scrollbar spans a compressed range
+  // and model pixel != scrollTop. Mirror AG Grid's linear mapping
+  // (RowContainerHeightService): scrollTop = modelTop * maxScroll /
+  // (modelHeight - viewportHeight). Without stretching the ratio is 1.
+  // Writing raw modelTop to scrollTop overshoots and the viewport lands on
+  // the wrong rows (or clamps at the bottom).
   useEffect(() => {
     if (currentMatchIndex == null) return
     const api = gridApiRef.current
     if (!api) return
-    const rowHeight = (api.getGridOption('rowHeight') as number | undefined) ?? 42
-    const viewports = Array.from(
-      document.querySelectorAll<HTMLElement>('.ag-body-viewport, .ag-center-cols-viewport'),
-    )
-    let main: HTMLElement | null = null
-    let maxH = 0
-    for (const el of viewports) {
-      if (el.scrollHeight > maxH) { main = el; maxH = el.scrollHeight }
-    }
+    const rowHeight =
+      (api.getGridOption('rowHeight') as number | undefined) ??
+      api.getSizesForCurrentTheme().rowHeight
+    const root = gridWrapRef.current
+    const main = root?.querySelector<HTMLElement>('.ag-body-viewport')
     if (!main) return
+    const viewportH = main.clientHeight
+    const maxScroll = main.scrollHeight - viewportH
+    const modelHeight = api.getDisplayedRowCount() * rowHeight
+    const modelMaxScroll = modelHeight - viewportH
+    if (maxScroll <= 0 || modelMaxScroll <= 0) return
+    const scale = maxScroll / modelMaxScroll // 1 unless stretching
     const rowTop = currentMatchIndex * rowHeight
     const rowBottom = rowTop + rowHeight
-    const visibleTop = main.scrollTop
-    const visibleBottom = visibleTop + main.clientHeight
+    const visibleTop = main.scrollTop / scale
+    const visibleBottom = visibleTop + viewportH
     if (rowTop >= visibleTop && rowBottom <= visibleBottom) return
     // ~1/4 from the top — shorter scroll than centering and keeps more context
     // below the row, where users usually look next.
-    const target = Math.max(0, rowTop - main.clientHeight / 4)
-    main.scrollTop = target
+    const targetModelTop = Math.min(modelMaxScroll, Math.max(0, rowTop - viewportH / 4))
+    main.scrollTop = Math.round(targetModelTop * scale)
   }, [currentMatchIndex])
 
   // Horizontal scroll: bring the column containing the first match in the
@@ -297,6 +326,14 @@ export function Table({
 
   // Stable references — AG Grid treats prop-identity change as a grid option update,
   // and rapid updates there can trigger a setCellCtrls/flushSync loop in v33+.
+  const getRowClass = useCallback(
+    (params: RowClassParams): string | undefined => {
+      const idx = params.node.rowIndex
+      return idx != null && selectionRef.current.has(idx) ? SELECTED_ROW_CLASS : undefined
+    },
+    [],
+  )
+
   const getRowStyle = useCallback(
     (params: RowClassParams): RowStyle | undefined => {
       const idx = params.node.rowIndex
@@ -304,7 +341,7 @@ export function Table({
       if (idx === currentMatchIndexRef.current) {
         return {
           backgroundColor: 'var(--row-match-current-bg)',
-          boxShadow: 'inset 3px 0 0 var(--accent)',
+          boxShadow: 'inset 3px 0 0 var(--row-match-edge)',
         } as RowStyle
       }
       if (matchIndexesRef.current.has(idx)) {
@@ -561,6 +598,7 @@ export function Table({
 
   return (
     <div
+      ref={gridWrapRef}
       className={`${theme === 'dark' ? 'ag-theme-quartz-dark' : 'ag-theme-quartz'} grid-wrap`}
       style={{ width: '100%', height: '100%' }}
     >
@@ -580,6 +618,7 @@ export function Table({
         onCellMouseDown={onCellMouseDown}
         onCellMouseOver={onCellMouseOver}
         getRowStyle={getRowStyle}
+        getRowClass={getRowClass}
         suppressFieldDotNotation
         suppressCellFocus={false}
         suppressRowClickSelection

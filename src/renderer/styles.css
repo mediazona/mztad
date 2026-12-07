@@ -9,8 +9,15 @@
   --border: #34373e;
   --chip-bg: #2f3340;
   --chip-border: #3f4452;
-  --row-match-bg: rgba(90, 169, 255, 0.16);
-  --row-match-current-bg: rgba(90, 169, 255, 0.38);
+  /* Search hits: amber, same family as --cell-match-* / --mark-bg, so they
+     read as "search" and never get confused with blue selection. */
+  --row-match-bg: rgba(255, 170, 40, 0.11);
+  --row-match-current-bg: rgba(255, 170, 40, 0.24);
+  --row-match-edge: #ffaa28;
+  --cell-selected-bg: rgba(90, 169, 255, 0.38);
+  /* Row containing a selected cell. Kept below AG Grid's hover tint
+     (~20% in dark quartz), which is drawn on top via ::before. */
+  --row-selected-bg: rgba(90, 169, 255, 0.07);
   --cell-match-bg: rgba(255, 215, 0, 0.12);
   --cell-match-edge: rgba(255, 215, 0, 0.6);
   --mark-bg: rgba(255, 215, 0, 0.75);
@@ -31,8 +38,11 @@ html[data-theme="light"] {
   --border: #e3e5e8;
   --chip-bg: #eef0f3;
   --chip-border: #d0d5db;
-  --row-match-bg: rgba(37, 99, 235, 0.10);
-  --row-match-current-bg: rgba(37, 99, 235, 0.22);
+  --row-match-bg: rgba(234, 140, 0, 0.09);
+  --row-match-current-bg: rgba(234, 140, 0, 0.19);
+  --row-match-edge: #e08600;
+  --cell-selected-bg: rgba(37, 99, 235, 0.22);
+  --row-selected-bg: rgba(37, 99, 235, 0.045); /* hover is ~12% in light quartz */
   --cell-match-bg: rgba(202, 138, 4, 0.14);
   --cell-match-edge: rgba(202, 138, 4, 0.7);
   --mark-bg: rgba(250, 204, 21, 0.85);
@@ -571,8 +581,15 @@ mark.match-hl {
   background-color: var(--cell-match-bg) !important;
   box-shadow: inset -2px 0 0 var(--cell-match-edge);
 }
+/* Applies to every row container (pinned # column and center), so the tint
+   spans the full row width while scrolling horizontally. Layered as an image
+   so it tints the row's own background (plain, odd-row or search-match)
+   instead of replacing it; AG Grid's hover ::before still paints on top. */
+.ag-row.mz-row-has-selection {
+  background-image: linear-gradient(var(--row-selected-bg), var(--row-selected-bg));
+}
 .ag-cell.cell-selected {
-  background-color: var(--row-match-current-bg) !important;
+  background-color: var(--cell-selected-bg) !important;
   box-shadow: inset 0 0 0 1px var(--accent) !important;
 }
 .ag-cell.mz-row-id {
