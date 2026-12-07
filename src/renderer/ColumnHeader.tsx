@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react'
 import type { IHeaderParams } from 'ag-grid-community'
-import type { ColumnSchema, Filter, Sort } from '@shared/types'
-import { FilterPopover } from './FilterPopover.js'
+import type { ColumnSchema, ColumnStats, Filter, Sort } from '@shared/types'
+import { FilterPopover, statsSummary } from './FilterPopover.js'
 
 export interface ColumnHeaderParams extends IHeaderParams {
   colSchema: ColumnSchema
+  colStats?: ColumnStats
   onAddFilter: (f: Filter) => void
   onHideColumn: (col: string) => void
   onToggleSort: (col: string, multi: boolean) => void
@@ -69,7 +70,10 @@ export function ColumnHeader(props: ColumnHeaderParams) {
       <span
         className="col-header-name"
         onClick={onSortClick}
-        title={`${props.colSchema.name} : ${props.colSchema.type}`}
+        title={[
+          `${props.colSchema.name} : ${props.colSchema.type}`,
+          ...(props.colStats ? statsSummary(props.colStats) : []),
+        ].join('\n')}
       >
         {props.displayName}
       </span>
@@ -97,6 +101,7 @@ export function ColumnHeader(props: ColumnHeaderParams) {
         <FilterPopover
           anchor={anchor}
           colSchema={props.colSchema}
+          stats={props.colStats}
           onApply={(f) => { props.onAddFilter(f); setAnchor(null) }}
           onHide={() => { props.onHideColumn(props.colSchema.name); setAnchor(null) }}
           onClose={() => setAnchor(null)}

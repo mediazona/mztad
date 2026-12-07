@@ -13,19 +13,34 @@ import type {
   OpenFileResult,
   PageRequest,
   PageResult,
+  RetypedColumn,
+  TableStats,
 } from '@shared/types'
 import { buildOrderBy, buildQuickSearch, buildWhere, buildWhereInline, quoteIdent } from '@shared/sqlBuilder'
 
 const FIND_MATCH_LIMIT = 50000
 const COL_WIDTH_SAMPLE_ROWS = 5000
-const COL_WIDTH_PER_CHAR = 7.5
-// AG Grid quartz cells have ~17px horizontal padding on each side; header cells
-// additionally host the filter button. Keep a small safety margin so the last
+// Grid text is 13px (styles.css --ag-font-size); digits are the widest common
+// glyphs there (~7.8px tabular), so size by them — IDs must never be clipped.
+const COL_WIDTH_PER_CHAR = 8
+// AG Grid quartz cells have ~15px horizontal padding on each side; header cells
+// additionally host the copy-name and filter buttons (~60px together).
+// Keep a small safety margin so the last
 // character doesn't hit the resize-handle hit zone.
-const COL_WIDTH_HEADER_PAD = 64
+const COL_WIDTH_HEADER_PAD = 92
 const COL_WIDTH_DATA_PAD = 46
 const COL_WIDTH_MIN = 72
 const COL_WIDTH_MAX = 400
+
+function colWidthFor(name: string, maxLen: number): number {
+  const headerPx = name.length * COL_WIDTH_PER_CHAR + COL_WIDTH_HEADER_PAD
+  const dataPx = maxLen * COL_WIDTH_PER_CHAR + COL_WIDTH_DATA_PAD
+  return Math.min(COL_WIDTH_MAX, Math.max(COL_WIDTH_MIN, Math.round(Math.max(headerPx, dataPx))))
+}
+
+// Columns with at most this many distinct values get a full value list
+// (value + count) in their stats, offered as checkboxes in the filter popover.
+const STATS_TOP_VALUES = 200
 
 type Kind = OpenFileResult['kind']
 
@@ -49,7 +64,25 @@ interface TableMeta {
   materialized?: boolean
   memId?: string
   // In-flight background load, so closeTable can interrupt it.
-  loading?: { conn: DuckDBConnection; cancelled: boolean }
+  loading?: BackgroundJob
+  // Reader options the view was created with (file-backed tables only), so
+  // the background integer check can re-read the file with changed types.
+  readOpts?: CsvOpts
+  // Settles when the background load has finished, failed or was skipped.
+  loadDone?: Promise<void>
+  // Background checks + stats (see getStats); started on open for files,
+  // on first request for custom-SQL/join views.
+  stats?: Promise<TableStats>
+  statsJob?: BackgroundJob
+}
+
+interface BackgroundJob {
+  conn: DuckDBConnection
+  cancelled: boolean
+}
+
+class TableClosedError extends Error {
+  constructor() { super('Table was closed') }
 }
 
 export interface MemLoadOptions {
@@ -77,8 +110,26 @@ function isNumericType(t: string): boolean {
     up.includes('INT') ||
     up === 'FLOAT' || up === 'DOUBLE' || up === 'REAL' ||
     up.startsWith('DECIMAL') || up.startsWith('NUMERIC') ||
-    up === 'HUGEINT'
+    up === 'HUGEINT' ||
+    up === 'BIGNUM' // DuckDB 2.0 arbitrary-precision integer
   )
+}
+
+const INTEGER_TYPES = new Set([
+  'TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'HUGEINT',
+  'UTINYINT', 'USMALLINT', 'UINTEGER', 'UBIGINT', 'UHUGEINT', 'BIGNUM',
+])
+
+function isDateTimeType(t: string): boolean {
+  const up = t.toUpperCase()
+  return up === 'DATE' || up.startsWith('TIME') || up === 'INTERVAL'
+}
+
+// STRUCT/MAP/LIST/ARRAY/UNION: no meaningful min/max, and casting them to
+// text for lengths is expensive.
+function isNestedType(t: string): boolean {
+  const up = t.toUpperCase()
+  return up.endsWith(']') || /^(STRUCT|MAP|UNION)\b/.test(up)
 }
 
 function detectKind(filePath: string): Kind {
@@ -197,12 +248,7 @@ export class DuckDBService {
     schema: ColumnSchema[],
   ): Promise<Record<string, number>> {
     const widths: Record<string, number> = {}
-    for (const c of schema) {
-      widths[c.name] = Math.min(
-        COL_WIDTH_MAX,
-        Math.max(COL_WIDTH_MIN, Math.round(c.name.length * COL_WIDTH_PER_CHAR + COL_WIDTH_HEADER_PAD)),
-      )
-    }
+    for (const c of schema) widths[c.name] = colWidthFor(c.name, 0)
     if (schema.length === 0) return widths
 
     const tid = quoteIdent(tableId)
@@ -247,11 +293,7 @@ export class DuckDBService {
       const sampleLen = toLen(sampleRow?.[`c${i}`])
       const hiLen = toLen(extremesRow?.[`hi${i}`])
       const loLen = toLen(extremesRow?.[`lo${i}`])
-      const maxLen = Math.max(sampleLen, hiLen, loLen)
-      const headerPx = c.name.length * COL_WIDTH_PER_CHAR + COL_WIDTH_HEADER_PAD
-      const dataPx = maxLen * COL_WIDTH_PER_CHAR + COL_WIDTH_DATA_PAD
-      const w = Math.round(Math.max(headerPx, dataPx))
-      widths[c.name] = Math.min(COL_WIDTH_MAX, Math.max(COL_WIDTH_MIN, w))
+      widths[c.name] = colWidthFor(c.name, Math.max(sampleLen, hiLen, loLen))
     }
     return widths
   }
@@ -296,7 +338,7 @@ export class DuckDBService {
     // files — better to surface DuckDB's error and let the user decide.
     const readWithOpts = async (
       opts: CsvOpts,
-    ): Promise<{ schema: ColumnSchema[]; rowCount: number }> => {
+    ): Promise<{ schema: ColumnSchema[]; rowCount: number; readOpts: CsvOpts }> => {
       const tid = quoteIdent(tableId)
       const viewSql = `CREATE OR REPLACE VIEW ${tid} AS SELECT * FROM ${readerFor(kind, filePath, opts)}`
       await this.metaConn.run(viewSql)
@@ -313,34 +355,39 @@ export class DuckDBService {
       // BIGINT (e.g. 21-digit IDs), silently rounding them. Detect such
       // columns and re-read them as HUGEINT (or VARCHAR when even that is too
       // narrow). Must run before materializing so the table gets exact values.
+      let readOpts = opts
       if (kind !== 'parquet') {
         const fixed = await this.fixWideIntegers(kind, filePath, tableId, schema, opts)
-        if (fixed) schema = fixed
+        if (fixed) {
+          schema = fixed.schema
+          readOpts = { ...opts, types: fixed.types }
+        }
       }
 
       // Full scan of the file: surfaces parse errors here so the caller can
       // retry with parallel=false. Loading into memory happens afterwards, in
       // the background (see loadIntoMemory), so the grid shows rows at once.
-      return { schema, rowCount: await this.countRows(tableId) }
+      return { schema, rowCount: await this.countRows(tableId), readOpts }
     }
 
     let schema: ColumnSchema[]
     let rowCount: number
+    let readOpts: CsvOpts
     if (opts?.permissive && (kind === 'csv' || kind === 'tsv')) {
       // User has confirmed they want a relaxed read after a strict open failed.
       // Single attempt with the most forgiving CSV options DuckDB exposes.
-      ;({ schema, rowCount } = await readWithOpts({
+      ;({ schema, rowCount, readOpts } = await readWithOpts({
         parallel: false,
         nullPadding: true,
         ignoreErrors: true,
       }))
     } else {
       try {
-        ;({ schema, rowCount } = await readWithOpts({}))
+        ;({ schema, rowCount, readOpts } = await readWithOpts({}))
       } catch (e) {
         if (kind !== 'csv' && kind !== 'tsv') throw e
         try { await this.metaConn.run(`DROP VIEW IF EXISTS ${quoteIdent(tableId)}`) } catch { /* ignore */ }
-        ;({ schema, rowCount } = await readWithOpts({ parallel: false }))
+        ;({ schema, rowCount, readOpts } = await readWithOpts({ parallel: false }))
       }
     }
 
@@ -351,9 +398,12 @@ export class DuckDBService {
       cols: new Set(schema.map((c) => c.name)),
       schema,
       colWidths,
+      readOpts,
     })
     this.setCachedCount(tableId, [], rowCount)
     const memLoad = await this.scheduleMemoryLoad(tableId, filePath, kind, memOpts)
+    // Integer check + column stats, after the load so they read memory.
+    void this.getStats(tableId).catch(() => {})
     return { tableId, path: filePath, kind, schema, rowCount, colWidths, memLoad }
   }
 
@@ -381,10 +431,13 @@ export class DuckDBService {
       }
     }
     const report = (st: MemLoadState): void => memOpts?.onState?.(tableId, st)
-    this.loadChain = this.loadChain
+    const done = this.loadChain
       .then(() => this.loadIntoMemory(tableId, kind, size))
       .then((st) => { if (st) report(st) })
       .catch((e) => report({ state: 'failed', reason: e instanceof Error ? e.message : String(e) }))
+    this.loadChain = done
+    const meta = this.tables.get(tableId)
+    if (meta) meta.loadDone = done
     return { state: 'loading' }
   }
 
@@ -453,16 +506,22 @@ export class DuckDBService {
   // Cheap check first: inspect the raw text of DOUBLE columns in the
   // sniffer-sized prefix. Only if some column looks like wide integers do we
   // pay a full scan (of just those columns) to confirm. All integers that fit
-  // in 38 digits -> HUGEINT; anything else (wider, or decimals mixed in
-  // later) -> VARCHAR, which is lossless. Note a plain cast can't be used to
-  // validate: DuckDB casts '1.5' to HUGEINT by rounding instead of failing.
+  // in 38 digits -> HUGEINT; wider integers -> BIGNUM (arbitrary precision;
+  // VARCHAR for JSON, whose reader can't produce BIGNUM);
+  // decimals mixed in later -> VARCHAR, which is lossless. Note a plain cast
+  // can't be used to validate: DuckDB casts '1.5' to HUGEINT by rounding
+  // instead of failing.
+  //
+  // DuckDB ≥2.0's CSV sniffer already picks HUGEINT/BIGNUM for wide integers,
+  // so this mostly matters for JSON and for files where DOUBLE is still
+  // chosen; it's a no-op when there are no DOUBLE columns.
   private async fixWideIntegers(
     kind: Kind,
     filePath: string,
     tableId: string,
     schema: ColumnSchema[],
     baseOpts: CsvOpts,
-  ): Promise<ColumnSchema[] | null> {
+  ): Promise<{ schema: ColumnSchema[]; types: Record<string, string> } | null> {
     const dbl = schema.filter((c) => c.type.toUpperCase() === 'DOUBLE').map((c) => c.name)
     if (dbl.length === 0) return null
 
@@ -497,7 +556,13 @@ export class DuckDBService {
       overrides = Object.fromEntries(
         candidates.map((c, i) => [
           c,
-          full[i]!.allInt && full[i]!.maxDigits <= HUGEINT_MAX_DIGITS ? 'HUGEINT' : 'VARCHAR',
+          !full[i]!.allInt
+            ? 'VARCHAR'
+            : full[i]!.maxDigits <= HUGEINT_MAX_DIGITS
+              ? 'HUGEINT'
+              : kind === 'json'
+                ? 'VARCHAR' // read_json can't produce BIGNUM
+                : 'BIGNUM',
         ]),
       )
     } catch {
@@ -520,7 +585,227 @@ export class DuckDBService {
       )
       return null
     }
-    return schema.map((c) => (overrides[c.name] ? { ...c, type: overrides[c.name]! } : c))
+    return {
+      schema: schema.map((c) => (overrides[c.name] ? { ...c, type: overrides[c.name]! } : c)),
+      types,
+    }
+  }
+
+  // Background checks and column stats for a table. For files this starts on
+  // open and runs after the in-memory load; for custom-SQL/join views on the
+  // first request. Cached per table; rejects if the table is closed first.
+  async getStats(tableId: string): Promise<TableStats> {
+    const meta = this.tables.get(tableId)
+    if (!meta) throw new Error(`Unknown tableId: ${tableId}`)
+    meta.stats ??= this.runStats(tableId, meta)
+    return meta.stats
+  }
+
+  private async runStats(tableId: string, meta: TableMeta): Promise<TableStats> {
+    await meta.loadDone
+    if (this.tables.get(tableId) !== meta) throw new TableClosedError()
+    const conn = await this.instance.connect()
+    const job: BackgroundJob = { conn, cancelled: false }
+    meta.statsJob = job
+    const alive = (): void => {
+      if (job.cancelled || this.tables.get(tableId) !== meta) throw new TableClosedError()
+    }
+    try {
+      let retyped: RetypedColumn[] = []
+      if (meta.readOpts && meta.kind !== 'parquet' && !meta.baseId) {
+        retyped = await this.checkIntegerColumns(tableId, meta, conn, alive)
+        alive()
+      }
+      const { rowCount, columns } = await this.collectStats(tableId, meta, conn)
+      alive()
+      // Widen (never narrow) the open-time estimate to the real longest value.
+      const colWidths = { ...meta.colWidths }
+      for (const c of meta.schema) {
+        const len = columns[c.name]?.maxLen
+        if (len != null) colWidths[c.name] = Math.max(colWidths[c.name] ?? 0, colWidthFor(c.name, len))
+      }
+      meta.colWidths = colWidths
+      return {
+        tableId,
+        rowCount,
+        columns,
+        colWidths,
+        ...(retyped.length > 0 ? { retyped, schema: meta.schema } : {}),
+      }
+    } finally {
+      if (meta.statsJob === job) meta.statsJob = undefined
+      try { conn.closeSync() } catch { /* ignore */ }
+    }
+  }
+
+  // DuckDB picks column types from the first ~20k rows. A value further down
+  // that doesn't fit is coerced: '…006.5' in an integer column silently
+  // becomes '…007', which may be another row's ID. Re-read integer columns as
+  // raw text over the whole file; any column holding a non-integer value is
+  // switched to VARCHAR, which shows every value exactly as written.
+  // ('12.0'-style values are accepted: they convert without loss.)
+  private async checkIntegerColumns(
+    tableId: string,
+    meta: TableMeta,
+    conn: DuckDBConnection,
+    alive: () => void,
+  ): Promise<RetypedColumn[]> {
+    const ints = meta.schema.filter((c) => INTEGER_TYPES.has(c.type.toUpperCase()))
+    if (ints.length === 0 || !meta.readOpts) return []
+    const base = meta.readOpts
+    const withTypes = (overrides: Set<string>): CsvOpts =>
+      meta.kind === 'json'
+        ? {
+            ...base,
+            types: Object.fromEntries(
+              meta.schema.map((c) => [c.name, overrides.has(c.name) ? 'VARCHAR' : c.type]),
+            ),
+          }
+        : {
+            ...base,
+            types: { ...base.types, ...Object.fromEntries([...overrides].map((c) => [c, 'VARCHAR'])) },
+          }
+
+    const intNames = new Set(ints.map((c) => c.name))
+    const notInt = (q: string): string =>
+      `NOT regexp_full_match(${q}, '\\s*[-+]?[0-9]+(\\.0*)?\\s*')`
+    const sql = `SELECT ${ints
+      .map((c, i) => {
+        const q = quoteIdent(c.name)
+        return (
+          `count_if(${notInt(q)})::BIGINT AS b${i}, ` +
+          `min(${q}) FILTER (WHERE ${notInt(q)}) AS x${i}, ` +
+          `max(${q}) FILTER (WHERE ${notInt(q)}) AS y${i}`
+        )
+      })
+      .join(', ')} FROM (SELECT ${ints.map((c) => quoteIdent(c.name)).join(', ')} FROM ${readerFor(
+      meta.kind,
+      meta.path,
+      withTypes(intNames),
+    )})`
+    let row: Record<string, unknown>
+    try {
+      row = (await conn.runAndReadAll(sql)).getRowObjects()[0] ?? {}
+    } catch (e) {
+      alive()
+      console.warn(`integer check of ${tableId} failed`, e)
+      return []
+    }
+    alive()
+
+    const bad: RetypedColumn[] = []
+    ints.forEach((c, i) => {
+      const n = Number(row[`b${i}`] ?? 0)
+      if (n === 0) return
+      const examples = [...new Set([row[`x${i}`], row[`y${i}`]].filter((v) => v != null).map(String))]
+      bad.push({ col: c.name, from: c.type, badCount: n, examples })
+    })
+    if (bad.length === 0) return []
+
+    const newOpts = withTypes(new Set(bad.map((b) => b.col)))
+    const reader = readerFor(meta.kind, meta.path, newOpts)
+    const tid = quoteIdent(tableId)
+    try {
+      if (meta.materialized && meta.memId) {
+        const mid = quoteIdent(meta.memId)
+        await conn.run(`CREATE OR REPLACE TABLE ${mid} AS SELECT * FROM ${reader}`)
+        alive()
+        await conn.run(`CREATE OR REPLACE VIEW ${tid} AS SELECT * FROM ${mid}`)
+      } else {
+        await conn.run(`CREATE OR REPLACE VIEW ${tid} AS SELECT * FROM ${reader}`)
+      }
+      alive()
+    } catch (e) {
+      let closed = e instanceof TableClosedError
+      try { alive() } catch { closed = true }
+      if (closed) {
+        // Closed meanwhile: closeTable may have dropped these before we
+        // recreated them.
+        await this.metaConn.run(`DROP VIEW IF EXISTS ${tid}`).catch(() => {})
+        if (meta.memId) await this.metaConn.run(`DROP TABLE IF EXISTS ${quoteIdent(meta.memId)}`).catch(() => {})
+        throw new TableClosedError()
+      }
+      console.warn(`re-typing columns of ${tableId} failed`, e)
+      return []
+    }
+    meta.readOpts = newOpts
+    const badCols = new Set(bad.map((b) => b.col))
+    meta.schema = meta.schema.map((c) => (badCols.has(c.name) ? { ...c, type: 'VARCHAR' } : c))
+    // Filters compare differently on text; recount.
+    this.countCache.delete(tableId)
+    return bad
+  }
+
+  private async collectStats(
+    tableId: string,
+    meta: TableMeta,
+    conn: DuckDBConnection,
+  ): Promise<{ rowCount: number; columns: TableStats['columns'] }> {
+    const src = this.sourceOf(tableId, meta)
+    const schema = meta.schema
+    const parts = ['count(*)::BIGINT AS n']
+    schema.forEach((c, i) => {
+      const q = quoteIdent(c.name)
+      const t = c.type.toUpperCase()
+      parts.push(`count(${q})::BIGINT AS nn${i}`)
+      if (isNestedType(t)) return
+      parts.push(`approx_count_distinct(${q})::BIGINT AS d${i}`)
+      if (isNumericType(t) || isDateTimeType(t)) {
+        parts.push(`min(${q})::VARCHAR AS lo${i}`, `max(${q})::VARCHAR AS hi${i}`)
+      }
+      parts.push(
+        t === 'VARCHAR'
+          ? `max(length(${q}))::BIGINT AS l${i}`
+          : `max(length(${q}::VARCHAR))::BIGINT AS l${i}`,
+      )
+    })
+    const row = (await conn.runAndReadAll(`SELECT ${parts.join(', ')} FROM ${src}`)).getRowObjects()[0] ?? {}
+    const num = (v: unknown): number | undefined => (v == null ? undefined : Number(v))
+    const rowCount = Number(row.n ?? 0)
+
+    const columns: TableStats['columns'] = {}
+    const lowCard: number[] = []
+    schema.forEach((c, i) => {
+      const nonNull = Number(row[`nn${i}`] ?? 0)
+      const distinct = num(row[`d${i}`])
+      columns[c.name] = {
+        nonNull,
+        nulls: rowCount - nonNull,
+        distinct,
+        min: row[`lo${i}`] == null ? undefined : String(row[`lo${i}`]),
+        max: row[`hi${i}`] == null ? undefined : String(row[`hi${i}`]),
+        maxLen: num(row[`l${i}`]),
+      }
+      const t = c.type.toUpperCase()
+      if (distinct != null && distinct > 0 && distinct <= STATS_TOP_VALUES && t !== 'BLOB') lowCard.push(i)
+    })
+
+    if (lowCard.length > 0) {
+      const hSql = `SELECT ${lowCard
+        .map((i) => `histogram(${quoteIdent(schema[i]!.name)}) AS h${i}`)
+        .join(', ')} FROM ${src}`
+      try {
+        const hRow = ((await conn.runAndReadAll(hSql)).getRowObjectsJson()[0] ?? {}) as Record<
+          string,
+          Array<{ key: string | number | boolean; value: string | number }> | null
+        >
+        for (const i of lowCard) {
+          const h = hRow[`h${i}`]
+          if (!h) continue
+          columns[schema[i]!.name]!.topValues = h
+            .map((e) => ({ value: e.key, count: Number(e.value) }))
+            .sort((a, b) => b.count - a.count)
+            .slice(0, STATS_TOP_VALUES)
+          // The full value list makes the distinct count exact.
+          const col = columns[schema[i]!.name]!
+          col.distinct = col.topValues!.length
+          col.distinctExact = true
+        }
+      } catch (e) {
+        console.warn(`value counts for ${tableId} failed`, e)
+      }
+    }
+    return { rowCount, columns }
   }
 
   async getPage(req: PageRequest): Promise<PageResult> {
@@ -835,9 +1120,10 @@ export class DuckDBService {
     }
     // Evict first so an in-flight load sees the table is gone, then stop it.
     this.tables.delete(tableId)
-    if (meta.loading) {
-      meta.loading.cancelled = true
-      try { meta.loading.conn.interrupt() } catch { /* ignore */ }
+    for (const job of [meta.loading, meta.statsJob]) {
+      if (!job) continue
+      job.cancelled = true
+      try { job.conn.interrupt() } catch { /* ignore */ }
     }
     try {
       await this.metaConn.run(`DROP VIEW IF EXISTS ${quoteIdent(tableId)}`)

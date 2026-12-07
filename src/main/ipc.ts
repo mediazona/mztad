@@ -106,6 +106,7 @@ export function registerIpc(
     tracker.remove(e.sender.id, req.rightId)
     return result
   })
+  ipcMain.handle('mztad:getStats', async (_e, tableId: string) => db.getStats(tableId))
   ipcMain.handle('mztad:pickDataFile', async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     const opts: Electron.OpenDialogOptions = {

@@ -7,11 +7,15 @@
 // Usage: node scripts/install-duckdb-binding.mjs <os>-<arch> [version]
 
 import { execSync } from 'node:child_process'
-import { rmSync, mkdirSync, existsSync, readdirSync, renameSync } from 'node:fs'
+import { rmSync, mkdirSync, existsSync, readdirSync, readFileSync, renameSync } from 'node:fs'
 import path from 'node:path'
 
 const platform = process.argv[2]
-const version = process.argv[3] ?? '1.5.2-r.1'
+// Default to the version of the installed @duckdb/node-bindings so the
+// cross-platform binding always matches @duckdb/node-api.
+const version =
+  process.argv[3] ??
+  JSON.parse(readFileSync(path.resolve('node_modules/@duckdb/node-bindings/package.json'), 'utf8')).version
 
 if (!platform || !/^(darwin|linux|win32)-(arm64|x64)$/.test(platform)) {
   console.error(`usage: install-duckdb-binding.mjs <os>-<arch> [version]

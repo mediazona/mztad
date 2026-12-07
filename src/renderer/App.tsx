@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import 'ag-grid-community/styles/ag-grid.css'
 import 'ag-grid-community/styles/ag-theme-quartz.css'
-import type { FindMatchesResult, Filter, JoinKey, MemLoadState, OpenFileOptions, OpenFileResult, Sort } from '@shared/types'
+import type { FindMatchesResult, Filter, JoinKey, MemLoadState, OpenFileOptions, OpenFileResult, RetypedColumn, Sort, TableStats } from '@shared/types'
 import { formatPageSql, quoteIdent } from '@shared/sqlBuilder'
 import { FilterChips } from './FilterChips.js'
 import { FilterPopover } from './FilterPopover.js'
@@ -13,6 +13,16 @@ import { SqlEditor } from './SqlEditor.js'
 import { DetailPanel, type FocusedCell } from './DetailPanel.js'
 import { K } from './keys.js'
 import { useTheme } from './theme.js'
+
+function retypeTooltip(r: RetypedColumn): string {
+  const n = r.badCount.toLocaleString()
+  return [
+    `"${r.col}" looked like ${r.from} in the first rows, but ${n} value${r.badCount === 1 ? ' is' : 's are'} not a whole number further down` +
+      (r.examples.length ? ` (e.g. ${r.examples.join(', ')})` : '') + '.',
+    'Read as a number, such values would be silently rounded — possibly into another row\'s ID — so the column is shown as text, exactly as written in the file.',
+    'Sorting on it is alphabetical. Click to show those rows.',
+  ].join('\n\n')
+}
 
 export default function App() {
   const [baseInfo, setBaseInfo] = useState<OpenFileResult | null>(null)
@@ -52,6 +62,9 @@ export default function App() {
   const [editingFilter, setEditingFilter] = useState<{ index: number; anchor: DOMRect } | null>(null)
   const [permissivePrompt, setPermissivePrompt] = useState<{ path: string; message: string } | null>(null)
   const [joinOpen, setJoinOpen] = useState(false)
+  // Background column stats per tableId (DuckDBService.getStats).
+  const [statsById, setStatsById] = useState<Record<string, TableStats>>({})
+  const statsRequested = useRef(new Set<string>())
 
   // Fetch recents while there's no file open (i.e., while the empty state is showing).
   useEffect(() => {
@@ -202,6 +215,34 @@ export default function App() {
     const off = window.api.onFileChanged(() => setFileStale(true))
     return off
   }, [])
+
+  // Fetch background stats for the open file and the active custom view.
+  // When they arrive they carry exact column widths and, if the integer check
+  // found values the type sniffer missed, a corrected schema.
+  useEffect(() => {
+    const ids = [baseInfo?.tableId, activeInfo?.tableId].filter((x): x is string => !!x)
+    for (const id of ids) {
+      if (statsRequested.current.has(id)) continue
+      statsRequested.current.add(id)
+      window.api.getStats(id).then((st) => {
+        setStatsById((prev) => {
+          const keep = new Set([baseTableIdRef.current, st.tableId])
+          const next: Record<string, TableStats> = {}
+          for (const [k, v] of Object.entries(prev)) if (keep.has(k)) next[k] = v
+          next[st.tableId] = st
+          return next
+        })
+        const patch = (info: OpenFileResult | null): OpenFileResult | null =>
+          info && info.tableId === st.tableId
+            ? { ...info, colWidths: st.colWidths, ...(st.schema ? { schema: st.schema } : {}) }
+            : info
+        setBaseInfo(patch)
+        setActiveInfo(patch)
+        // Column types changed: refetch rows and re-run search.
+        if (st.schema) setDataVersion((v) => v + 1)
+      }).catch(() => { /* table closed, or stats failed: the UI works without them */ })
+    }
+  }, [baseInfo?.tableId, activeInfo?.tableId])
 
   useEffect(() => {
     return window.api.onMemLoad((tableId, state) => {
@@ -506,6 +547,18 @@ export default function App() {
   }
 
   const shownCount = totalMatched ?? activeInfo.rowCount
+  const baseStats = statsById[baseInfo.tableId]
+  const activeStats = statsById[activeInfo.tableId]
+  const retyped = !isCustom ? baseStats?.retyped ?? [] : []
+  // Rows of a re-typed column whose text isn't a whole number.
+  const showRetypedRows = (col: string) => {
+    const pattern = '^\\s*[-+]?[0-9]+(\\.0*)?\\s*$'
+    setFilters((prev) => [
+      ...prev,
+      { col, op: 'notNull' },
+      { col, op: 'notRegex', value: pattern, caseSensitive: true },
+    ])
+  }
   const visibleCols = activeInfo.schema.length - hiddenCols.size
 
   return (
@@ -538,6 +591,16 @@ export default function App() {
               {' · '}on disk
             </span>
           )}
+          {retyped.map((r) => (
+            <span
+              key={r.col}
+              className="retype-badge"
+              title={retypeTooltip(r)}
+              onClick={() => showRetypedRows(r.col)}
+            >
+              {' · '}⚠ {r.col} shown as text
+            </span>
+          ))}
         </div>
         <div className="spacer" />
         {fileStale && (
@@ -598,6 +661,8 @@ export default function App() {
           tableId={activeInfo.tableId}
           schema={activeInfo.schema}
           colWidths={activeInfo.colWidths}
+          colStats={activeStats?.columns}
+          rowCount={activeInfo.rowCount}
           filters={filters}
           sorts={sorts}
           dataVersion={dataVersion}
@@ -650,6 +715,7 @@ export default function App() {
             key={editingFilter.index}
             anchor={editingFilter.anchor}
             colSchema={schema}
+            stats={activeStats?.columns[f.col]}
             initial={f}
             onApply={(updated) => {
               replaceFilter(editingFilter.index, updated)

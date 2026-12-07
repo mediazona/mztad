@@ -1,6 +1,6 @@
 export type ColumnType =
   | 'BOOLEAN'
-  | 'TINYINT' | 'SMALLINT' | 'INTEGER' | 'BIGINT' | 'HUGEINT'
+  | 'TINYINT' | 'SMALLINT' | 'INTEGER' | 'BIGINT' | 'HUGEINT' | 'BIGNUM'
   | 'UTINYINT' | 'USMALLINT' | 'UINTEGER' | 'UBIGINT'
   | 'FLOAT' | 'DOUBLE' | 'DECIMAL'
   | 'VARCHAR' | 'BLOB'
@@ -31,6 +31,45 @@ export interface OpenFileResult {
 export interface MemLoadState {
   state: 'loading' | 'loaded' | 'skipped' | 'failed'
   reason?: string
+}
+
+// Background per-column statistics (DuckDBService.getStats). Computed after
+// the file is open (and loaded into memory, if it is being loaded).
+export interface ColumnStats {
+  nonNull: number
+  nulls: number
+  // Approximate (HyperLogLog, ~2% error). Absent for nested types.
+  distinct?: number
+  distinctExact?: boolean
+  // Display text; only for numeric and date/time columns.
+  min?: string
+  max?: string
+  // Longest value as text, in characters. Absent for nested types.
+  maxLen?: number
+  // Every value with its count, most frequent first, when the column has few
+  // distinct values (see STATS_TOP_VALUES). Nulls are not included.
+  topValues?: Array<{ value: string | number | boolean; count: number }>
+}
+
+// An integer column that turned out to hold non-integer values further into
+// the file than DuckDB's type sniffer looked; it is switched to text.
+export interface RetypedColumn {
+  col: string
+  from: string
+  badCount: number
+  examples: string[]
+}
+
+export interface TableStats {
+  tableId: string
+  rowCount: number
+  columns: Record<string, ColumnStats>
+  // Column widths from the real longest value of every column.
+  colWidths: Record<string, number>
+  // Present when the integer check changed column types; the schema then
+  // differs from what openFile returned.
+  retyped?: RetypedColumn[]
+  schema?: ColumnSchema[]
 }
 
 export type Filter =
@@ -123,6 +162,8 @@ export interface IpcApi {
   findMatches(req: FindMatchesRequest): Promise<FindMatchesResult>
   getDuplicates(req: GetDuplicatesRequest): Promise<DuplicateInfo>
   joinFiles(req: JoinFilesRequest): Promise<OpenFileResult>
+  // Resolves once background checks and stats for the table are done.
+  getStats(tableId: string): Promise<TableStats>
   pickDataFile(): Promise<string | null>
   getRecents(): Promise<string[]>
   clearRecents(): Promise<void>

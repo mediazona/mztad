@@ -11,9 +11,8 @@
     "isolatedModules": true,
     "noUncheckedIndexedAccess": true,
     "types": ["node"],
-    "baseUrl": ".",
     "paths": {
-      "@shared/*": ["src/shared/*"]
+      "@shared/*": ["./src/shared/*"]
     }
   },
   "include": [

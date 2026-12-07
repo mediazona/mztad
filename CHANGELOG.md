@@ -8,6 +8,14 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - fix: search-hit rows are now highlighted in amber instead of the same blue as selection; the current match gets an amber edge
 - fix: jumping to a search match on very large files (≈760k+ rows) scrolled to the wrong place and could make the grid jump back and forth
 - chore: automated GitHub release (macOS + Windows builds) when the version is bumped on master
+- fix: macOS app is now actually ad-hoc signed (electron-builder 25 silently skipped `identity: "-"`, so downloaded copies could be reported as "damaged" on Apple Silicon)
+- chore: dependencies updated — Electron 34 → 45, DuckDB 1.5 → 2.0, AG Grid 33 → 36, electron-builder 25 → 26, electron-vite 5 → 6, Vite 6 → 8, TypeScript 5 → 7, React 19.3
+- fix: long IDs and row numbers (1,000,000+) no longer get cut off: grid text is 13px, auto-sized columns account for digit width and header buttons, and the # column grows with the row count
+- fix: integer columns are re-checked against the whole file in the background after opening. DuckDB types columns from the first ~20k rows; a later non-integer value (e.g. `…006.5` in an ID column) used to be silently rounded, possibly into another row's ID. Such columns now switch to text, shown exactly as written, with a "⚠ col shown as text" badge (click to see those rows)
+- feat: background column stats: distinct count, nulls, min/max in the header tooltip and filter popover; min/max hints in range filters
+- feat: "is one of / is not one of" filter with a checkbox list of every value and its count, for columns with up to 200 distinct values; `in` filter chips are now editable
+- fix: column widths are corrected to the real longest value in the file once stats are ready (previously estimated from the first 5,000 rows)
+- feat: integers too wide even for HUGEINT (>38 digits) are read as DuckDB's arbitrary-precision BIGNUM in CSV/TSV, so they still sort and filter as numbers (JSON keeps them as text)
 
 ## [0.2.0]
 - feat: join with a second file (Join… button): left join on one or more key columns, filter the right-side file before joining, duplicate-key check for both sides (only the first right-side match per key is used)

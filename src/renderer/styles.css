@@ -282,6 +282,13 @@ html, body, #root {
 .grid-wrap.ag-theme-quartz-dark {
   --ag-header-background-color: #15171a;
 }
+/* 13px (quartz default is 14px) fits long IDs into auto-sized columns and
+   matches the rest of the UI. Column width estimates in main/duckdb.ts
+   (COL_WIDTH_PER_CHAR) and the # column in Table.tsx assume this size. */
+.grid-wrap.ag-theme-quartz,
+.grid-wrap.ag-theme-quartz-dark {
+  --ag-font-size: 13px;
+}
 .grid-wrap.ag-theme-quartz {
   --ag-header-background-color: #e6e9ec;
 }
@@ -411,6 +418,99 @@ html, body, #root {
 .filter-popover select:focus,
 .filter-popover input:focus {
   border-color: var(--accent);
+}
+.retype-badge {
+  color: #e0a030;
+  cursor: pointer;
+}
+.retype-badge:hover {
+  text-decoration: underline;
+}
+.fp-stats {
+  color: var(--fg-dim);
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+.fp-stats > div {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-stats-pending {
+  font-style: italic;
+  opacity: 0.7;
+}
+.fp-list-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fp-list-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+.fp-list-tools button {
+  font-size: 11px;
+  padding: 1px 8px;
+  background: transparent;
+  color: var(--fg-dim);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.fp-list-tools button:hover {
+  color: var(--fg);
+  border-color: var(--accent);
+}
+.fp-list-count {
+  margin-left: auto;
+  color: var(--fg-dim);
+}
+.fp-list {
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 0;
+}
+.fp-list-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fp-list-item:hover {
+  background: rgba(127, 127, 127, 0.14);
+}
+.fp-list-item input {
+  margin: 0;
+  flex-shrink: 0;
+}
+.fp-list-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fp-list-null {
+  color: var(--fg-dim);
+  font-style: italic;
+}
+.fp-list-n {
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.fp-list-empty {
+  padding: 6px 8px;
+  color: var(--fg-dim);
+  font-size: 11px;
 }
 .fp-case {
   display: flex;

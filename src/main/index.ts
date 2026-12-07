@@ -1,5 +1,4 @@
 import { app, BrowserWindow, Menu, dialog, shell } from 'electron'
-import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import fs from 'node:fs'
 import { DuckDBService } from './duckdb.js'
@@ -7,7 +6,9 @@ import { createTracker, disposeWatcherForWebContents, registerIpc } from './ipc.
 import { Recents } from './recents.js'
 import { IN_MEMORY_CHOICES, Settings } from './settings.js'
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
+// Directory of the built main bundle (out/main). Not named __dirname:
+// electron-vite injects its own __dirname shim into ESM output.
+const mainDir = import.meta.dirname
 
 app.setName('mzTad')
 
@@ -48,7 +49,7 @@ function createWindowForFile(filePath: string): BrowserWindow {
     show: false,
     title: path.basename(resolved),
     webPreferences: {
-      preload: path.join(__dirname, '../preload/index.mjs'),
+      preload: path.join(mainDir, '../preload/index.mjs'),
       contextIsolation: true,
       sandbox: false,
       nodeIntegration: false,
@@ -79,7 +80,7 @@ function createWindowForFile(filePath: string): BrowserWindow {
   if (devUrl) {
     win.loadURL(devUrl)
   } else {
-    win.loadFile(path.join(__dirname, '../renderer/index.html'))
+    win.loadFile(path.join(mainDir, '../renderer/index.html'))
   }
   return win
 }
@@ -90,7 +91,7 @@ function createEmptyWindow(): BrowserWindow {
     height: 720,
     title: 'mzTad',
     webPreferences: {
-      preload: path.join(__dirname, '../preload/index.mjs'),
+      preload: path.join(mainDir, '../preload/index.mjs'),
       contextIsolation: true,
       sandbox: false,
       nodeIntegration: false,
@@ -104,7 +105,7 @@ function createEmptyWindow(): BrowserWindow {
   })
   const devUrl = process.env['ELECTRON_RENDERER_URL']
   if (devUrl) win.loadURL(devUrl)
-  else win.loadFile(path.join(__dirname, '../renderer/index.html'))
+  else win.loadFile(path.join(mainDir, '../renderer/index.html'))
   return win
 }
 

@@ -11,6 +11,7 @@ import type {
   OpenFileResult,
   PageRequest,
   PageResult,
+  TableStats,
 } from '@shared/types'
 
 const api: IpcApi = {
@@ -31,6 +32,7 @@ const api: IpcApi = {
     ipcRenderer.invoke('mztad:getDuplicates', req) as Promise<DuplicateInfo>,
   joinFiles: (req: JoinFilesRequest) =>
     ipcRenderer.invoke('mztad:joinFiles', req) as Promise<OpenFileResult>,
+  getStats: (tableId) => ipcRenderer.invoke('mztad:getStats', tableId) as Promise<TableStats>,
   pickDataFile: () => ipcRenderer.invoke('mztad:pickDataFile') as Promise<string | null>,
   getRecents: () => ipcRenderer.invoke('mztad:getRecents') as Promise<string[]>,
   clearRecents: () => ipcRenderer.invoke('mztad:clearRecents') as Promise<void>,

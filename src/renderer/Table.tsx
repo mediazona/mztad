@@ -13,7 +13,7 @@ import type {
   RowClassParams,
   RowStyle,
 } from 'ag-grid-community'
-import type { ColumnSchema, Filter, Sort } from '@shared/types'
+import type { ColumnSchema, ColumnStats, Filter, Sort } from '@shared/types'
 import { ColumnHeader } from './ColumnHeader.js'
 
 const SELECTED_ROW_CLASS = 'mz-row-has-selection'
@@ -88,6 +88,8 @@ interface Props {
   tableId: string
   schema: ColumnSchema[]
   colWidths: Record<string, number>
+  colStats?: Record<string, ColumnStats>
+  rowCount: number
   filters: Filter[]
   sorts: Sort[]
   dataVersion: number
@@ -108,6 +110,8 @@ export function Table({
   tableId,
   schema,
   colWidths,
+  colStats,
+  rowCount,
   filters,
   sorts,
   dataVersion,
@@ -250,10 +254,13 @@ export function Table({
       (api.getGridOption('rowHeight') as number | undefined) ??
       api.getSizesForCurrentTheme().rowHeight
     const root = gridWrapRef.current
-    const main = root?.querySelector<HTMLElement>('.ag-body-viewport')
+    // AG Grid ≥35 scrolls rows and header together in .ag-grid-viewport (the
+    // header sits inside it); older versions used .ag-body-viewport (rows only).
+    const main = root?.querySelector<HTMLElement>('.ag-grid-viewport, .ag-body-viewport')
     if (!main) return
-    const viewportH = main.clientHeight
-    const maxScroll = main.scrollHeight - viewportH
+    const headerInside = main.querySelector<HTMLElement>('.ag-header')?.offsetHeight ?? 0
+    const viewportH = main.clientHeight - headerInside // visible rows area
+    const maxScroll = main.scrollHeight - main.clientHeight
     const modelHeight = api.getDisplayedRowCount() * rowHeight
     const modelMaxScroll = modelHeight - viewportH
     if (maxScroll <= 0 || modelMaxScroll <= 0) return
@@ -361,12 +368,15 @@ export function Table({
   )
 
 
+  // Wide enough for the largest row number (digits ≈ 8px at 13px, plus the
+  // cell's 15px padding on each side), so 1,000,000+ isn't clipped.
+  const rowIdDigits = String(Math.max(1, rowCount)).length
   const rowIdColDef = useMemo<ColDef>(
     () => ({
       colId: ROW_ID_COL,
       field: ROW_ID_COL,
       headerName: '#',
-      width: 72,
+      width: Math.max(56, rowIdDigits * 8 + 40),
       pinned: 'left',
       sortable: false,
       resizable: false,
@@ -386,7 +396,7 @@ export function Table({
         return rowSel && rowSel.size === cols.length ? 'mz-row-id mz-row-id-selected' : 'mz-row-id'
       },
     }),
-    [],
+    [rowIdDigits],
   )
 
   const colDefs = useMemo<ColDef[]>(
@@ -400,7 +410,7 @@ export function Table({
           sortable: false,
           resizable: true,
           headerComponent: ColumnHeader,
-          headerComponentParams: { colSchema: c, onAddFilter, onHideColumn, onToggleSort, sorts },
+          headerComponentParams: { colSchema: c, colStats: colStats?.[c.name], onAddFilter, onHideColumn, onToggleSort, sorts },
           suppressHeaderMenuButton: true,
           cellRenderer,
           cellStyle: isNumericType(c.type)
@@ -424,7 +434,7 @@ export function Table({
             return classes.join(' ')
           },
         }))),
-    [rowIdColDef, schema, colWidths, hiddenCols, sorts, cellRenderer, onAddFilter, onHideColumn, onToggleSort],
+    [rowIdColDef, schema, colWidths, colStats, hiddenCols, sorts, cellRenderer, onAddFilter, onHideColumn, onToggleSort],
   )
 
   const datasource = useMemo<IDatasource>(

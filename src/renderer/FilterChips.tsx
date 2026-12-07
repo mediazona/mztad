@@ -1,11 +1,16 @@
 import type { Filter } from '@shared/types'
 
+function listLabel(values: unknown[]): string {
+  const shown = values.slice(0, 3).map((v) => (v === null ? 'null' : String(v))).join(', ')
+  return values.length > 3 ? `${shown} +${values.length - 3}` : shown
+}
+
 function describeFilter(f: Filter): { op: string; value: string } {
   switch (f.op) {
     case 'eq': return { op: '=', value: String(f.value) }
     case 'neq': return { op: '≠', value: String(f.value) }
-    case 'in': return { op: 'in', value: `(${f.values.length})` }
-    case 'notIn': return { op: 'not in', value: `(${f.values.length})` }
+    case 'in': return { op: 'in', value: listLabel(f.values) }
+    case 'notIn': return { op: 'not in', value: listLabel(f.values) }
     case 'gt': return { op: '>', value: String(f.value) }
     case 'gte': return { op: '≥', value: String(f.value) }
     case 'lt': return { op: '<', value: String(f.value) }
@@ -29,9 +34,8 @@ interface Props {
   onEdit?: (index: number, anchor: DOMRect) => void
 }
 
-// `in`/`notIn` filters have no popover UI today, so they're not editable.
-function isEditable(f: Filter): boolean {
-  return f.op !== 'in' && f.op !== 'notIn'
+function isEditable(_f: Filter): boolean {
+  return true
 }
 
 export function FilterChips({ filters, onRemove, onClear, onEdit }: Props) {
