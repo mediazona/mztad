@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import { DuckDBService } from './duckdb.js'
 import { createTracker, disposeWatcherForWebContents, registerIpc } from './ipc.js'
 import { Recents } from './recents.js'
+import { IN_MEMORY_CHOICES, Settings } from './settings.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -13,6 +14,7 @@ app.setName('mzTad')
 const db = new DuckDBService()
 const tracker = createTracker()
 let recents: Recents // initialized once app is ready (needs app.getPath)
+let settings: Settings // same
 const windowsByPath = new Map<string, BrowserWindow>()
 const pendingFiles: string[] = [] // args/open-file events arriving before ready
 
@@ -164,6 +166,25 @@ function recentsSubmenu(): Electron.MenuItemConstructorOptions[] {
   return entries
 }
 
+// Radio list for the in-memory size limit. Applies to files opened afterwards.
+function inMemorySubmenu(): Electron.MenuItemConstructorOptions[] {
+  const current = settings?.get().maxInMemoryBytes
+  const items: Electron.MenuItemConstructorOptions[] = IN_MEMORY_CHOICES.map((c) => ({
+    label: c.label,
+    type: 'radio',
+    checked: c.bytes === current,
+    click: () => settings.set({ maxInMemoryBytes: c.bytes }),
+  }))
+  return [
+    {
+      label: 'Faster search & scrolling; applies to files opened next',
+      enabled: false,
+    },
+    { type: 'separator' },
+    ...items,
+  ]
+}
+
 function buildMenu(): void {
   const isMac = process.platform === 'darwin'
   const template: Electron.MenuItemConstructorOptions[] = [
@@ -188,6 +209,8 @@ function buildMenu(): void {
       submenu: [
         { label: 'Open…', accelerator: 'CmdOrCtrl+O', click: () => void openViaDialog() },
         { label: 'Open Recent', submenu: recentsSubmenu() },
+        { type: 'separator' },
+        { label: 'Load Files Into Memory', submenu: inMemorySubmenu() },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],
@@ -215,8 +238,10 @@ app.whenReady().then(async () => {
   })
   recents = new Recents(path.join(app.getPath('userData'), 'recents.json'))
   recents.onChange(() => buildMenu())
+  settings = new Settings(path.join(app.getPath('userData'), 'settings.json'))
+  settings.onChange(() => buildMenu())
   await db.init()
-  registerIpc(db, tracker, recents)
+  registerIpc(db, tracker, recents, settings)
   buildMenu()
 
   const cliFiles = parseCliArgs(process.argv)

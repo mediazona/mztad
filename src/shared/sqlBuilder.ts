@@ -174,6 +174,16 @@ function inlineParams(sql: string, params: unknown[]): string {
   return sql.replace(/\?/g, () => toSqlLiteral(params[i++]))
 }
 
+// Inlined WHERE for contexts that can't use parameter binding — e.g. CREATE VIEW
+// in DuckDB, where `?` placeholders aren't substituted at view creation time.
+// String literals are escaped via toSqlLiteral, so this is safe against the
+// classic injection vector.
+export function buildWhereInline(filters: Filter[], cols: Set<string>): string {
+  const { sql, params } = buildWhere(filters, cols)
+  if (!sql) return ''
+  return inlineParams(sql, params)
+}
+
 export function formatPageSql(
   tableRef: string,
   filters: Filter[],

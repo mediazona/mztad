@@ -22,6 +22,15 @@ export interface OpenFileResult {
   rowCount: number
   // Estimated initial column widths in px, derived from a sample of the data.
   colWidths: Record<string, number>
+  // Background in-memory load of a file. Absent for custom-SQL/join views.
+  memLoad?: MemLoadState
+}
+
+// 'loading' -> 'loaded' | 'failed' | 'skipped'. Until loaded, queries read the
+// file from disk (slower search); afterwards they read DuckDB memory.
+export interface MemLoadState {
+  state: 'loading' | 'loaded' | 'skipped' | 'failed'
+  reason?: string
 }
 
 export type Filter =
@@ -65,6 +74,37 @@ export interface FindMatchesResult {
   truncated: boolean
 }
 
+export interface DuplicateInfo {
+  total: number
+  distinct: number
+  nullCount: number
+  // For multi-column composite keys, each example carries one value per key
+  // column in the same order as the request's `cols`.
+  examples: Array<{ keys: unknown[]; count: number }>
+}
+
+export interface JoinKey {
+  left: string
+  right: string
+}
+
+export interface JoinFilesRequest {
+  baseId: string
+  rightId: string
+  keys: JoinKey[]
+  // Filters applied to the right table before dedup + join, so users can
+  // narrow the lookup table to just the rows they care about.
+  rightFilters?: Filter[]
+}
+
+export interface GetDuplicatesRequest {
+  tableId: string
+  // Composite-key duplicate check: distinctness is over the tuple of these
+  // columns. A row contributes to nullCount if ANY listed column is null.
+  cols: string[]
+  filters?: Filter[]
+}
+
 export interface OpenFileOptions {
   // Permissive mode: skip the parallel→serial fallback, read with
   // null_padding=true + ignore_errors=true so ragged or partially-broken
@@ -81,10 +121,14 @@ export interface IpcApi {
   resetToBase(baseTableId: string): Promise<OpenFileResult>
   closeTable(tableId: string): Promise<void>
   findMatches(req: FindMatchesRequest): Promise<FindMatchesResult>
+  getDuplicates(req: GetDuplicatesRequest): Promise<DuplicateInfo>
+  joinFiles(req: JoinFilesRequest): Promise<OpenFileResult>
+  pickDataFile(): Promise<string | null>
   getRecents(): Promise<string[]>
   clearRecents(): Promise<void>
   onOpenFile(cb: (path: string) => void): () => void
   onFileChanged(cb: () => void): () => void
+  onMemLoad(cb: (tableId: string, state: MemLoadState) => void): () => void
   pathForFile(file: File): string | undefined
 }
 

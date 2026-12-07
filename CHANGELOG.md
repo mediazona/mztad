@@ -3,6 +3,15 @@
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.0]
+- feat: join with a second file (Join… button): left join on one or more key columns, filter the right-side file before joining, duplicate-key check for both sides (only the first right-side match per key is used)
+- feat: copy column name button in column headers
+- feat: reload after the file changes on disk keeps filters, sorts, hidden columns and search
+- perf: files are loaded into memory in the background after opening; search (⌘F) is ~10–30× faster on large files, scrolling and filtered counts are much faster. The file is usable right away (read from disk) while it loads; the toolbar shows "loading into memory…" / "on disk"
+- feat: File → Load Files Into Memory setting: Off, up to 1–32 GB (default 4 GB), or any size. Files that wouldn't fit in available RAM stay on disk regardless
+- fix: sorted rows with equal values now keep a stable order, so search hits always land on the right row
+- fix: integers wider than 64 bits (e.g. `170239250000800232006`) were rounded in CSV/TSV/JSON; they're now read exactly (as HUGEINT, or as text if wider than 38 digits)
+
 ## [0.1.3]
 - feat: support opening broken csv/tsv files
 - fix: improve cells tooltips

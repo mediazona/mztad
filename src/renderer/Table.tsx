@@ -88,6 +88,7 @@ interface Props {
   colWidths: Record<string, number>
   filters: Filter[]
   sorts: Sort[]
+  dataVersion: number
   hiddenCols: Set<string>
   matchIndexes: Set<number>
   currentMatchIndex: number | null
@@ -107,6 +108,7 @@ export function Table({
   colWidths,
   filters,
   sorts,
+  dataVersion,
   hiddenCols,
   matchIndexes,
   currentMatchIndex,
@@ -170,7 +172,7 @@ export function Table({
 
   useEffect(() => {
     gridApiRef.current?.purgeInfiniteCache()
-  }, [filters, sorts, tableId])
+  }, [filters, sorts, tableId, dataVersion])
 
   // Copy shortcuts:
   //   ⌘C  → selected cells as TSV, no header (single cell = plain value)
@@ -209,10 +211,10 @@ export function Table({
     return () => window.clearTimeout(id)
   }, [matchIndexes, currentMatchIndex, searchText])
 
-  // Scroll current match into view via DOM (AG Grid's ensureIndexVisible no-ops
-  // for infinite-row indices outside the current cache). Skip the scroll when
-  // the match is already fully on screen — avoids jumpy navigation between
-  // clustered matches and prevents redundant block fetches.
+  // Vertical scroll to current match (AG Grid's ensureIndexVisible no-ops for
+  // indices outside the infinite-row cache, so we drive the viewport directly).
+  // Skip when the match is already fully on screen to avoid jumpy nav between
+  // clustered matches and redundant block fetches.
   useEffect(() => {
     if (currentMatchIndex == null) return
     const api = gridApiRef.current
@@ -232,10 +234,65 @@ export function Table({
     const visibleTop = main.scrollTop
     const visibleBottom = visibleTop + main.clientHeight
     if (rowTop >= visibleTop && rowBottom <= visibleBottom) return
-    // Position the match ~1/4 from the top — shorter scroll than centering,
-    // and keeps more context below the row where users usually look next.
+    // ~1/4 from the top — shorter scroll than centering and keeps more context
+    // below the row, where users usually look next.
     const target = Math.max(0, rowTop - main.clientHeight / 4)
     main.scrollTop = target
+  }, [currentMatchIndex])
+
+  // Horizontal scroll: bring the column containing the first match in the
+  // target row into view. Driven via AG Grid's API (ensureColumnVisible)
+  // rather than DOM scrolling so it works regardless of viewport class names
+  // and respects pinned columns. The row's data block loads asynchronously
+  // after vertical scroll, so we rAF-poll until getDisplayedRowAtIndex
+  // returns a node with non-null .data, then scan its values for the search
+  // text and scroll to the first matching column.
+  useEffect(() => {
+    if (currentMatchIndex == null) return
+    const api = gridApiRef.current
+    if (!api) return
+    const q = searchTextRef.current
+    if (!q) return
+
+    let cancelled = false
+    let attempts = 0
+    const ql = q.toLowerCase()
+
+    const tryScroll = () => {
+      if (cancelled) return
+      const node = api.getDisplayedRowAtIndex(currentMatchIndex)
+      const data = node?.data as Record<string, unknown> | null | undefined
+      if (!data) {
+        // Row block not loaded yet — keep waiting (cap ~3s @ 60fps).
+        if (++attempts > 200) return
+        requestAnimationFrame(tryScroll)
+        return
+      }
+      const cols = api.getAllDisplayedColumns?.() ?? []
+      for (const col of cols) {
+        const colId = col.getColId()
+        if (colId === ROW_ID_COL) continue
+        const v = data[colId]
+        if (v === null || v === undefined) continue
+        let text: string
+        if (typeof v === 'object') {
+          try { text = JSON.stringify(v) } catch { text = String(v) }
+        } else {
+          text = String(v)
+        }
+        if (text.toLowerCase().includes(ql)) {
+          api.ensureColumnVisible(colId)
+          return
+        }
+      }
+    }
+
+    // Defer to next frame so the vertical-scroll effect runs first.
+    const id = window.setTimeout(() => requestAnimationFrame(tryScroll), 50)
+    return () => {
+      cancelled = true
+      window.clearTimeout(id)
+    }
   }, [currentMatchIndex])
 
   // Stable references — AG Grid treats prop-identity change as a grid option update,
@@ -312,25 +369,6 @@ export function Table({
           cellStyle: isNumericType(c.type)
             ? { textAlign: 'right', fontVariantNumeric: 'tabular-nums' }
             : undefined,
-          tooltipValueGetter: (p) => {
-            const v = p.value
-            if (v === null || v === undefined) return ''
-            // Objects render as JSON in the cell — almost always worth a tooltip,
-            // and the multi-line pretty-printed form is the point of hovering.
-            if (typeof v === 'object') {
-              try { return JSON.stringify(v, null, 2) } catch { return String(v) }
-            }
-            const text = String(v)
-            // Multiline values single-line-truncate in the cell — always tooltip.
-            if (text.includes('\n')) return text
-            // Suppress the tooltip when the value already fits the visible width.
-            // Conservative estimate: 8px/char and 40px of cell padding so we err
-            // on the side of *showing* the tooltip when widths are borderline.
-            const colWidth = p.column?.getActualWidth?.() ?? 0
-            const cellInner = Math.max(0, colWidth - 40)
-            if (text.length * 8 <= cellInner) return ''
-            return text
-          },
           cellClass: (p) => {
             const classes: string[] = []
             if (p.value === null || p.value === undefined) classes.push('cell-null')
@@ -545,7 +583,7 @@ export function Table({
         suppressFieldDotNotation
         suppressCellFocus={false}
         suppressRowClickSelection
-        tooltipShowDelay={2000}
+        tooltipShowDelay={0}
       />
     </div>
   )

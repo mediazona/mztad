@@ -22,8 +22,20 @@ function FunnelIcon() {
   )
 }
 
+function CopyIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M5 1.5h7a1 1 0 0 1 1 1V11h-1.5V3H5V1.5zm-2 2h7a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm.5 1.5v8h6V5h-6z"
+        fill="currentColor"
+      />
+    </svg>
+  )
+}
+
 export function ColumnHeader(props: ColumnHeaderParams) {
   const [anchor, setAnchor] = useState<DOMRect | null>(null)
+  const [copied, setCopied] = useState(false)
   const iconRef = useRef<HTMLButtonElement>(null)
   const colName = props.colSchema.name
   const currentSort = props.sorts.find((s) => s.col === colName)?.dir ?? null
@@ -32,6 +44,15 @@ export function ColumnHeader(props: ColumnHeaderParams) {
     e.preventDefault()
     e.stopPropagation()
     props.onToggleSort(colName, e.shiftKey)
+  }
+
+  const onCopyClick = (e: React.MouseEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    void navigator.clipboard.writeText(colName).then(() => {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 900)
+    }).catch(() => {})
   }
 
   const onFilterClick = (e: React.MouseEvent) => {
@@ -51,8 +72,18 @@ export function ColumnHeader(props: ColumnHeaderParams) {
         title={`${props.colSchema.name} : ${props.colSchema.type}`}
       >
         {props.displayName}
-        {sortArrow && <span className="col-header-sort"> {sortArrow}</span>}
       </span>
+      {sortArrow && (
+        <span className="col-header-sort" onClick={onSortClick}>{sortArrow}</span>
+      )}
+      <button
+        className={`col-header-copy${copied ? ' col-header-copy-flash' : ''}`}
+        onClick={onCopyClick}
+        aria-label="Copy column name"
+        title={copied ? 'Copied!' : 'Copy column name'}
+      >
+        <CopyIcon />
+      </button>
       <button
         ref={iconRef}
         className="col-header-filter"

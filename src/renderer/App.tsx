@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import 'ag-grid-community/styles/ag-grid.css'
 import 'ag-grid-community/styles/ag-theme-quartz.css'
-import type { FindMatchesResult, Filter, OpenFileOptions, OpenFileResult, Sort } from '@shared/types'
+import type { FindMatchesResult, Filter, JoinKey, MemLoadState, OpenFileOptions, OpenFileResult, Sort } from '@shared/types'
 import { formatPageSql, quoteIdent } from '@shared/sqlBuilder'
 import { FilterChips } from './FilterChips.js'
 import { FilterPopover } from './FilterPopover.js'
 import { Table } from './Table.js'
 import { SearchBar } from './SearchBar.js'
 import { ColumnsMenu } from './ColumnsMenu.js'
+import { JoinDialog } from './JoinDialog.js'
 import { SqlEditor } from './SqlEditor.js'
 import { DetailPanel, type FocusedCell } from './DetailPanel.js'
 import { K } from './keys.js'
@@ -18,6 +19,15 @@ export default function App() {
   const [activeInfo, setActiveInfo] = useState<OpenFileResult | null>(null)
   const [filters, setFilters] = useState<Filter[]>([])
   const [sorts, setSorts] = useState<Sort[]>([])
+  // Background in-memory load of the base file (see DuckDBService.loadIntoMemory).
+  const [memLoad, setMemLoad] = useState<MemLoadState | undefined>(undefined)
+  // Bumped when the data source changes under the same tableId in a way that
+  // can reorder rows (in-memory load adds a rowid tiebreak to sorts), so the
+  // grid refetches and search indexes are recomputed.
+  const [dataVersion, setDataVersion] = useState(0)
+  const sortsRef = useRef<Sort[]>([])
+  sortsRef.current = sorts
+  const baseTableIdRef = useRef<string | null>(null)
   const [rawSearch, setRawSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
@@ -41,6 +51,7 @@ export default function App() {
   const [fileStale, setFileStale] = useState(false)
   const [editingFilter, setEditingFilter] = useState<{ index: number; anchor: DOMRect } | null>(null)
   const [permissivePrompt, setPermissivePrompt] = useState<{ path: string; message: string } | null>(null)
+  const [joinOpen, setJoinOpen] = useState(false)
 
   // Fetch recents while there's no file open (i.e., while the empty state is showing).
   useEffect(() => {
@@ -97,7 +108,7 @@ export default function App() {
         console.error('findMatches failed', e)
       })
     return () => { cancelled = true }
-  }, [activeInfo?.tableId, filters, sorts, debouncedSearch])
+  }, [activeInfo?.tableId, filters, sorts, debouncedSearch, dataVersion])
 
   const goNext = useCallback(() => {
     setMatchPos((p) => {
@@ -114,28 +125,52 @@ export default function App() {
     })
   }, [matches.indexes.length])
 
-  const openPath = useCallback(async (filePath: string, opts: OpenFileOptions = {}) => {
+  const openPath = useCallback(async (
+    filePath: string,
+    opts: OpenFileOptions & { preserveState?: boolean } = {},
+  ) => {
+    const { preserveState = false, ...openOpts } = opts
     setError(null)
     setFileStale(false)
     setPermissivePrompt(null)
     const basename = filePath.split('/').pop() ?? filePath
     setBusy({
-      title: `Opening ${basename}`,
-      subtitle: opts.permissive ? 'permissive mode — null padding & skip broken rows' : 'scanning schema & row count…',
+      title: `${preserveState ? 'Reloading' : 'Opening'} ${basename}`,
+      subtitle: openOpts.permissive
+        ? 'permissive mode — null padding & skip broken rows'
+        : preserveState
+          ? 'preserving filters & sorts…'
+          : 'scanning schema & row count…',
     })
+    // Snapshot view-state before kicking off the open so we can restore it
+    // (filtered to whatever still exists on the new schema) on reload.
+    const preserved = preserveState
+      ? { filters, sorts, hiddenCols, rawSearch }
+      : null
     const oldIds = new Set<string>()
     if (baseInfo) oldIds.add(baseInfo.tableId)
     if (activeInfo) oldIds.add(activeInfo.tableId)
     try {
-      const info = await window.api.openFile(filePath, opts)
+      const info = await window.api.openFile(filePath, openOpts)
       setBaseInfo(info)
+      baseTableIdRef.current = info.tableId
+      setMemLoad(info.memLoad)
       setActiveInfo(info)
-      setFilters([])
-      setSorts([])
-      setRawSearch('')
-      setDebouncedSearch('')
-      setSearchOpen(false)
-      setHiddenCols(new Set())
+      if (preserved) {
+        const cols = new Set(info.schema.map((c) => c.name))
+        setFilters(preserved.filters.filter((f) => cols.has(f.col)))
+        setSorts(preserved.sorts.filter((s) => cols.has(s.col)))
+        setHiddenCols(new Set([...preserved.hiddenCols].filter((c) => cols.has(c))))
+        setRawSearch(preserved.rawSearch)
+        setDebouncedSearch(preserved.rawSearch)
+      } else {
+        setFilters([])
+        setSorts([])
+        setRawSearch('')
+        setDebouncedSearch('')
+        setSearchOpen(false)
+        setHiddenCols(new Set())
+      }
       setTotalMatched(info.rowCount)
       setEditingFilter(null)
       oldIds.delete(info.tableId)
@@ -148,7 +183,7 @@ export default function App() {
       // open path rather than just dumping the error.
       const ext = filePath.split('.').pop()?.toLowerCase()
       const isCsvLike = ext === 'csv' || ext === 'tsv'
-      if (!opts.permissive && isCsvLike) {
+      if (!openOpts.permissive && isCsvLike) {
         setPermissivePrompt({ path: filePath, message: msg })
       } else {
         setError(msg)
@@ -156,7 +191,7 @@ export default function App() {
     } finally {
       setBusy(null)
     }
-  }, [baseInfo, activeInfo])
+  }, [baseInfo, activeInfo, filters, sorts, hiddenCols, rawSearch])
 
   useEffect(() => {
     const off = window.api.onOpenFile((p) => void openPath(p))
@@ -166,6 +201,18 @@ export default function App() {
   useEffect(() => {
     const off = window.api.onFileChanged(() => setFileStale(true))
     return off
+  }, [])
+
+  useEffect(() => {
+    return window.api.onMemLoad((tableId, state) => {
+      if (tableId !== baseTableIdRef.current) return
+      setMemLoad(state)
+      // Unsorted row order is identical before and after the load; only
+      // sorted views (ties) can shift, so only then refetch and re-search.
+      if (state.state === 'loaded' && sortsRef.current.length > 0) {
+        setDataVersion((v) => v + 1)
+      }
+    })
   }, [])
 
   useEffect(() => {
@@ -319,6 +366,46 @@ export default function App() {
     }
   }, [baseInfo, activeInfo])
 
+  const runJoin = useCallback(async (
+    rightInfo: OpenFileResult,
+    keys: JoinKey[],
+    rightFilters: Filter[],
+  ): Promise<string | null> => {
+    if (!baseInfo) return 'No file open'
+    if (keys.length === 0) return 'Pick at least one key column'
+    const subtitle = keys.map((k) => `${k.left} = t2.${k.right}`).join(' AND ')
+    setBusy({ title: 'Joining files', subtitle })
+    // Always join against the original base file — never chain joins onto a
+    // previous custom view. Any prior custom view is closed via the existing
+    // priorCustomId path; its dependent right-side view goes with it.
+    const priorCustomId =
+      activeInfo && activeInfo.tableId !== baseInfo.tableId ? activeInfo.tableId : null
+    try {
+      const info = await window.api.joinFiles({
+        baseId: baseInfo.tableId,
+        rightId: rightInfo.tableId,
+        keys,
+        rightFilters: rightFilters.length > 0 ? rightFilters : undefined,
+      })
+      setActiveInfo(info)
+      setFilters([])
+      setSorts([])
+      setRawSearch('')
+      setDebouncedSearch('')
+      setHiddenCols(new Set())
+      setTotalMatched(info.rowCount)
+      setEditingFilter(null)
+      if (priorCustomId && priorCustomId !== info.tableId) {
+        void window.api.closeTable(priorCustomId)
+      }
+      return null
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e)
+    } finally {
+      setBusy(null)
+    }
+  }, [baseInfo, activeInfo])
+
   const resetToBase = useCallback(async () => {
     if (!baseInfo) return
     const priorCustomId =
@@ -435,13 +522,29 @@ export default function App() {
           {visibleCols}{hiddenCols.size > 0 && `/${activeInfo.schema.length}`} cols
           {' · '}
           {activeInfo.kind}
+          {memLoad?.state === 'loading' && (
+            <span
+              className="mem-badge mem-badge-loading"
+              title="Loading the file into memory in the background. Search will be faster once it finishes."
+            >
+              {' · '}loading into memory…
+            </span>
+          )}
+          {(memLoad?.state === 'skipped' || memLoad?.state === 'failed') && (
+            <span
+              className="mem-badge"
+              title={`Reading from disk (search is slower on big files). ${memLoad.reason ?? ''}`}
+            >
+              {' · '}on disk
+            </span>
+          )}
         </div>
         <div className="spacer" />
         {fileStale && (
           <button
             className="tb-btn tb-btn-stale"
-            onClick={() => void openPath(baseInfo.path)}
-            title="The file on disk has changed since it was opened"
+            onClick={() => void openPath(baseInfo.path, { preserveState: true })}
+            title="The file on disk has changed since it was opened — filters, sorts, and hidden columns will be kept"
           >
             File changed — Reload
           </button>
@@ -458,6 +561,7 @@ export default function App() {
         >
           Details
         </button>
+        <button className="tb-btn" onClick={() => setJoinOpen(true)}>Join…</button>
         <button className="tb-btn" onClick={() => setSqlEditorOpen(true)}>SQL</button>
         <button
           className="tb-btn"
@@ -496,6 +600,7 @@ export default function App() {
           colWidths={activeInfo.colWidths}
           filters={filters}
           sorts={sorts}
+          dataVersion={dataVersion}
           hiddenCols={hiddenCols}
           matchIndexes={matchSet}
           currentMatchIndex={currentMatchRowIndex}
@@ -565,6 +670,13 @@ export default function App() {
           onRun={runCustomSql}
           onReset={() => void resetToBase()}
           onClose={() => setSqlEditorOpen(false)}
+        />
+      )}
+      {joinOpen && (
+        <JoinDialog
+          baseInfo={baseInfo}
+          onClose={() => setJoinOpen(false)}
+          onJoin={runJoin}
         />
       )}
       {busy && (
