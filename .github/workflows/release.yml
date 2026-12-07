@@ -46,7 +46,9 @@ jobs:
       fail-fast: true
       matrix:
         include:
-          - os: macos-14 # Apple Silicon runner → arm64 build
+          # Tracks GitHub's current macOS image (Apple Silicon → arm64 build).
+          # Pinned versions (macos-14, …) get retired and then fail to start.
+          - os: macos-latest
             builder_args: --mac
           - os: windows-latest
             builder_args: --win
