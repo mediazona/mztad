@@ -1,6 +1,6 @@
 {
   "name": "mztad",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Fast DuckDB-backed viewer for CSV/TSV/JSON/Parquet files",
   "type": "module",
   "main": "out/main/index.js",
@@ -50,7 +50,10 @@
     ],
     "fileAssociations": [
       {
-        "ext": ["parquet", "pq"],
+        "ext": [
+          "parquet",
+          "pq"
+        ],
         "name": "Parquet File",
         "description": "Apache Parquet file",
         "role": "Viewer",
@@ -71,7 +74,11 @@
         "icon": "public/icon.png"
       },
       {
-        "ext": ["json", "ndjson", "jsonl"],
+        "ext": [
+          "json",
+          "ndjson",
+          "jsonl"
+        ],
         "name": "JSON File",
         "description": "JSON (flat or newline-delimited)",
         "role": "Viewer",
@@ -84,11 +91,15 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["arm64"]
+          "arch": [
+            "arm64"
+          ]
         },
         {
           "target": "zip",
-          "arch": ["arm64"]
+          "arch": [
+            "arm64"
+          ]
         }
       ],
       "identity": "-",
@@ -103,11 +114,15 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "zip",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ]
     },

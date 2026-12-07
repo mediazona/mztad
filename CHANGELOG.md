@@ -3,6 +3,12 @@
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.2.1]
+- feat: rows containing a selected cell get a faint background, so the row stays traceable while scrolling horizontally through wide tables (hover still takes precedence)
+- fix: search-hit rows are now highlighted in amber instead of the same blue as selection; the current match gets an amber edge
+- fix: jumping to a search match on very large files (≈760k+ rows) scrolled to the wrong place and could make the grid jump back and forth
+- chore: automated GitHub release (macOS + Windows builds) when the version is bumped on master
+
 ## [0.2.0]
 - feat: join with a second file (Join… button): left join on one or more key columns, filter the right-side file before joining, duplicate-key check for both sides (only the first right-side match per key is used)
 - feat: copy column name button in column headers
